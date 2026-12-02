@@ -18,9 +18,15 @@ function env(rows = [], admin = false) {
         assert.equal(id, 'global-id');
         return {
           async fetch(url, init) {
-            assert.ok(['https://feedback-store.internal/list-new','https://feedback-store.internal/list-filtered','https://feedback-store.internal/update'].includes(url));
+            assert.ok(['https://feedback-store.internal/list-new','https://feedback-store.internal/list-filtered','https://feedback-store.internal/lookup','https://feedback-store.internal/update'].includes(url));
             assert.equal(init.method, 'POST');
             const { offset, limit, status, id } = JSON.parse(init.body);
+            if (new URL(url).pathname === '/lookup') {
+              const code = JSON.parse(init.body).short_id;
+              calls.push({ route: '/lookup', code });
+              const row = rows.find(row=>row.short_id===code);
+              return Response.json({ item: row ?? null });
+            }
             if (new URL(url).pathname === '/update') {
               calls.push({ route:'/update', id, status });
               return Response.json(rows.some(row=>row.id===id) ? { ok:true } : { error:'Not found' }, { status:rows.some(row=>row.id===id)?200:404 });
@@ -52,7 +58,7 @@ test('MCP initialize and tool listing', async () => {
   const initialized = await (await handleMcp(request('initialize', {}),e)).json();
   assert.equal(initialized.result.protocolVersion, '2025-06-18');
   const listing = await (await handleMcp(request('tools/list', {}),e)).json();
-  assert.deepEqual(listing.result.tools.map(t=>t.name), ['triage_all_new_feedback','list_feedback','update_feedback_status']);
+  assert.deepEqual(listing.result.tools.map(t=>t.name), ['triage_all_new_feedback','list_feedback','get_feedback_by_reference','update_feedback_status']);
   assert.equal(listing.result.tools[0].annotations.readOnlyHint, true);
 });
 test('triage reads Inbox without exposing emails, across multiple pages', async () => {
@@ -101,6 +107,27 @@ test('list_feedback retrieves production and all statuses without emails', async
   assert.equal(JSON.stringify(a).includes('@example.com'),false);
   assert.deepEqual(e.calls.filter(c=>c.route==='/list-filtered').map(c=>c.status),['Done','all']);
 });
+test('short Feedback ticket reference resolves exactly one ticket without exposing email', async () => {
+  const e=env([{ id:'3d7dc55b-4a2b-4d24-b2bf-b9d4e134abb2',short_id:'ab12',
+    message:'Fix Conquest army names',site:'conquest.shauryaswebsites.com',status:'Inbox',
+    email:'private@example.com',created_at:'2026-12-02T12:00:00Z',updated_at:'2026-12-02T12:00:00Z' }]);
+  for(const reference of ['feedback#ab12','AB12','FEEDBACK#AB12']) {
+    const result=await (await handleMcp(request('tools/call',{name:'get_feedback_by_reference',arguments:{reference}}),e)).json();
+    assert.equal(result.result.isError,false);
+    const payload=JSON.parse(result.result.content[0].text);
+    assert.equal(payload.found,true);
+    assert.equal(payload.reference,'feedback#ab12');
+    assert.equal(payload.item.short_id,'ab12');
+    assert.equal(JSON.stringify(payload).includes('private@example.com'),false);
+  }
+  const missing=await (await handleMcp(request('tools/call',{name:'get_feedback_by_reference',arguments:{reference:'feedback#zzzz'}}),e)).json();
+  assert.equal(JSON.parse(missing.result.content[0].text).found,false);
+  for(const args of [{reference:'a'}, {reference:'feedback#../user'}, {reference:'ab12',email:true},{id:'ab12'}]) {
+    const resp=await (await handleMcp(request('tools/call',{name:'get_feedback_by_reference',arguments:args}),e)).json();
+    assert.equal(resp.error.code,-32602);
+  }
+  assert.deepEqual(e.calls.filter(x=>x.route==='/lookup').map(x=>x.code),['ab12','ab12','ab12','zzzz']);
+});
 test('list_feedback rejects invalid status and unexpected arguments', async () => {
   const e=env();
   for (const args of [{status:'Available in Production'},{status:'Invalid'},{admin:true},{status:42}]) {
@@ -112,8 +139,8 @@ test('list_feedback rejects invalid status and unexpected arguments', async () =
 test('write tool is discoverable but denied without authenticated admin session',async () => {
   const e=env([{id:'123e4567-e89b-12d3-a456-426614174000',status:'Inbox'}]);
   const listing=await (await handleMcp(request('tools/list', {}),e)).json();
-  assert.deepEqual(listing.result.tools.map(t=>t.name),['triage_all_new_feedback','list_feedback','update_feedback_status']);
-  assert.equal(listing.result.tools[2].annotations.readOnlyHint,false);
+  assert.deepEqual(listing.result.tools.map(t=>t.name),['triage_all_new_feedback','list_feedback','get_feedback_by_reference','update_feedback_status']);
+  assert.equal(listing.result.tools[3].annotations.readOnlyHint,false);
   const response=await (await handleMcp(request('tools/call',{name:'update_feedback_status',arguments:{id:'123e4567-e89b-12d3-a456-426614174000',status:'Done'}}),e)).json();
   assert.equal(response.result.isError,true);
   assert.match(response.result.content[0].text,/Administrator session required/);
