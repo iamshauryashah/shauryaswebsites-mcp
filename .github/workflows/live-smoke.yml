@@ -88,3 +88,20 @@ jobs:
           assert all('email' not in row and row['status']=='Not Planned' for row in p['items'])
           print('NOT_PLANNED_ITEMS_JSON='+json.dumps(p['items'],ensure_ascii=False))
           PY
+
+      - name: Verify public ticket reference lookup and report ticket 0lg8
+        run: |
+          set -euo pipefail
+          curl --fail-with-body --silent --show-error --max-time 20 \
+            -H 'content-type: application/json' \
+            --data '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_feedback_by_reference","arguments":{"reference":"feedback#0lg8"}}}' \
+            https://mcp.shauryaswebsites.com/mcp > /tmp/ticket-lookup.json
+          python3 - <<'PY'
+          import json
+          envelope=json.load(open('/tmp/ticket-lookup.json'))
+          assert envelope['result'].get('isError') is False
+          ticket=json.loads(envelope['result']['content'][0]['text'])
+          assert ticket.get('reference') == 'feedback#0lg8'
+          assert 'email' not in json.dumps(ticket).lower()
+          print('PUBLIC_TICKET_LOOKUP_JSON='+json.dumps(ticket,ensure_ascii=False))
+          PY
